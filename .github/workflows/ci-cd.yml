@@ -41,6 +41,20 @@ jobs:
       - uses: helm/kind-action@v1
         with:
           cluster_name: wisecow
+          config: kind-config.yaml
+
+      - name: Install ingress-nginx
+        run: |
+          kubectl apply -f https://kind.sigs.k8s.io/examples/ingress/deploy-ingress-nginx.yaml
+          kubectl wait --namespace ingress-nginx --for=condition=ready pod \
+            --selector=app.kubernetes.io/component=controller --timeout=180s
+
+      - name: Create TLS certificate and secret
+        run: |
+          openssl req -x509 -nodes -days 365 -newkey rsa:2048 \
+            -keyout tls.key -out tls.crt \
+            -subj "/CN=wisecow.local" -addext "subjectAltName=DNS:wisecow.local"
+          kubectl create secret tls wisecow-tls --cert=tls.crt --key=tls.key
 
       - uses: docker/login-action@v3
         with:
@@ -48,7 +62,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Pull the image built in the previous job and load it into kind
+      - name: Pull the new image and load it into kind
         run: |
           docker pull ghcr.io/${{ github.repository }}:${{ github.sha }}
           kind load docker-image ghcr.io/${{ github.repository }}:${{ github.sha }} --name wisecow
@@ -58,10 +72,9 @@ jobs:
           sed -i "s|ghcr.io/corneliusluuiz94/wisecow:latest|ghcr.io/${{ github.repository }}:${{ github.sha }}|" k8s/deployment.yaml
           kubectl apply -f k8s/
           kubectl rollout status deployment/wisecow --timeout=120s
-          kubectl get pods,svc
+          kubectl get pods,svc,ingress
 
-      - name: Smoke test
+      - name: HTTPS smoke test
         run: |
-          kubectl port-forward svc/wisecow 8080:80 &
           sleep 5
-          curl -sf http://127.0.0.1:8080
+          curl -sfk --resolve wisecow.local:8443:127.0.0.1 https://wisecow.local:8443
